@@ -422,20 +422,50 @@ theorem dropIf_card_le (drop : Bool) (x : Nat) (S : Finset Nat) :
     · rw [Finset.erase_eq_of_notMem hx]; omega
   · omega
 
-inductive LiveBin (mask goal : Nat) : Nat → Finset Nat → Prop
-  | done : LiveBin mask goal 0 {goal}
-  | step {k : Nat} {S : Finset Nat} {a b op : Nat}
-      (ha : a ∈ S) (hb : b ∈ S) (hab : a ≠ b) (ha0 : a ≠ 0) (hb0 : b ≠ 0) (hop : op < 4)
-      (hz : binOp mask op a b ≠ 0) (hf : binOp mask op a b ∉ S)
-      (keepA keepB : Bool) :
-      LiveBin mask goal k (insert (binOp mask op a b) (dropIf (!keepA) a (dropIf (!keepB) b S))) →
-      LiveBin mask goal (k + 1) S
+/-- A live binary computation with exactly `k` remaining steps. The recursion is on
+    the number of steps, with the current live set as an ordinary parameter. -/
+def LiveBin (mask goal : Nat) : Nat → Finset Nat → Prop
+  | 0, S => S = {goal}
+  | k + 1, S =>
+    ∃ (a b op : Nat) (keepA keepB : Bool),
+      a ∈ S ∧ b ∈ S ∧ a ≠ b ∧ a ≠ 0 ∧ b ≠ 0 ∧ op < 4 ∧
+      binOp mask op a b ≠ 0 ∧ binOp mask op a b ∉ S ∧
+      LiveBin mask goal k (insert (binOp mask op a b) (dropIf (!keepA) a (dropIf (!keepB) b S)))
+
+theorem LiveBin.done {mask goal : Nat} : LiveBin mask goal 0 {goal} := rfl
+
+theorem LiveBin.step {mask goal k : Nat} {S : Finset Nat} {a b op : Nat}
+    (ha : a ∈ S) (hb : b ∈ S) (hab : a ≠ b) (ha0 : a ≠ 0) (hb0 : b ≠ 0) (hop : op < 4)
+    (hz : binOp mask op a b ≠ 0) (hf : binOp mask op a b ∉ S) (keepA keepB : Bool)
+    (tail : LiveBin mask goal k
+      (insert (binOp mask op a b) (dropIf (!keepA) a (dropIf (!keepB) b S)))) :
+    LiveBin mask goal (k + 1) S :=
+  ⟨a, b, op, keepA, keepB, ha, hb, hab, ha0, hb0, hop, hz, hf, tail⟩
+
+theorem LiveBin.induction {mask goal k : Nat} {S : Finset Nat} {motive : Nat → Finset Nat → Prop}
+    (h : LiveBin mask goal k S) (done : motive 0 {goal})
+    (step : ∀ (k : Nat) (S : Finset Nat) (a b op : Nat),
+      a ∈ S → b ∈ S → a ≠ b → a ≠ 0 → b ≠ 0 → op < 4 →
+      binOp mask op a b ≠ 0 → binOp mask op a b ∉ S →
+      ∀ (keepA keepB : Bool),
+      LiveBin mask goal k
+        (insert (binOp mask op a b) (dropIf (!keepA) a (dropIf (!keepB) b S))) →
+      motive k (insert (binOp mask op a b) (dropIf (!keepA) a (dropIf (!keepB) b S))) →
+      motive (k + 1) S) :
+    motive k S := by
+  induction k generalizing S with
+  | zero =>
+    change S = {goal} at h
+    exact h.symm ▸ done
+  | succ k ih =>
+    obtain ⟨a, b, op, keepA, keepB, ha, hb, hab, ha0, hb0, hop, hz, hf, tail⟩ := h
+    exact step k S a b op ha hb hab ha0 hb0 hop hz hf keepA keepB tail (ih tail)
 
 theorem liveBin_zero_not_mem {mask goal k : Nat} {S : Finset Nat} (hg : goal ≠ 0)
     (h : LiveBin mask goal k S) : 0 ∉ S := by
-  induction h with
-  | done => simp [hg.symm]
-  | @step k S a b op ha hb hab ha0 hb0 hop hz hf keepA keepB _ ih =>
+  refine LiveBin.induction (motive := fun _ T => 0 ∉ T) h ?_ ?_
+  · simp [hg.symm]
+  · intro k S a b op ha hb hab ha0 hb0 hop hz hf keepA keepB _ ih
     intro h0; apply ih
     apply Finset.mem_insert_of_mem
     unfold dropIf
@@ -450,9 +480,9 @@ theorem liveBin_zero_not_mem {mask goal k : Nat} {S : Finset Nat} (hg : goal ≠
 
 theorem liveBin_card_le {mask goal k : Nat} {S : Finset Nat} (h : LiveBin mask goal k S) :
     S.card ≤ k + 1 := by
-  induction h with
-  | done => simp
-  | @step k S a b op ha hb hab ha0 hb0 hop hz hf keepA keepB _ ih =>
+  refine LiveBin.induction (motive := fun n T => T.card ≤ n + 1) h ?_ ?_
+  · simp
+  · intro k S a b op ha hb hab ha0 hb0 hop hz hf keepA keepB _ ih
     set z := binOp mask op a b
     have h1 := dropIf_card_le (!keepB) b S
     have h2 := dropIf_card_le (!keepA) a (dropIf (!keepB) b S)
@@ -576,9 +606,13 @@ theorem liveBin_agrees {mask goal k p n : Nat} {S : Finset Nat}
     (hp : mask.testBit p = true) (hn : mask.testBit n = true)
     (h : LiveBin mask goal k S) (hag : ∀ w ∈ S, w.testBit p = w.testBit n) :
     goal.testBit p = goal.testBit n := by
-  induction h with
-  | done => exact hag goal (Finset.mem_singleton_self goal)
-  | @step k S a b op ha hb hab ha0 hb0 hop hz hf keepA keepB _ ih =>
+  revert hag
+  refine LiveBin.induction
+    (motive := fun _ T => (∀ w ∈ T, w.testBit p = w.testBit n) → goal.testBit p = goal.testBit n)
+    h ?_ ?_
+  · intro hag
+    exact hag goal (Finset.mem_singleton_self goal)
+  · intro k S a b op ha hb hab ha0 hb0 hop hz hf keepA keepB _ ih hag
     apply ih; intro w hw
     rcases Finset.mem_insert.mp hw with rfl | hw
     · have ea := hag a ha
@@ -705,14 +739,17 @@ theorem maskedBuildBin {mask cut goal k : Nat} {S : Finset Nat}
     ∀ (bank : List Nat), (∀ w ∈ S, Avail bank (canon cut w)) →
       ∃ vs, vs.length + (flatSet cut S).card ≤ k ∧ BuildsBin cut bank vs ∧
         Avail (vs ++ bank) (canon cut goal) := by
-  induction h with
-  | done =>
-    intro bank hsup
+  refine LiveBin.induction
+    (motive := fun n T =>
+      ∀ (bank : List Nat), (∀ w ∈ T, Avail bank (canon cut w)) →
+        ∃ vs, vs.length + (flatSet cut T).card ≤ n ∧ BuildsBin cut bank vs ∧
+          Avail (vs ++ bank) (canon cut goal)) h ?_ ?_
+  · intro bank hsup
     have hfl : (flatSet cut {goal}).card = 0 := by
       unfold flatSet
       simp [hgnf]
     exact ⟨[], by simp [hfl], trivial, hsup goal (Finset.mem_singleton_self goal)⟩
-  | @step k S a b op ha hb hab ha0 hb0 hop hz hf keepA keepB tail ih =>
+  · intro k S a b op ha hb hab ha0 hb0 hop hz hf keepA keepB tail ih
     intro bank hsup
     set z := binOp mask op a b
     set S1 := dropIf (!keepB) b S
@@ -1434,14 +1471,14 @@ theorem dagAllNodesWith {mask goal fuel count : Nat} {stock : List Nat}
     unfold dagCheckChildren at hchk
     simp only [Bool.and_eq_true, Bool.not_eq_true', Bool.or_eq_true, Nat.beq_eq, Nat.blt_eq] at hchk
     obtain ⟨hnohit, hstep⟩ := hchk
-    generalize hS : ws.toFinset = S at hlive
-    cases hlive with
-    | done =>
-      have hgm' : goal ∈ ws := List.mem_toFinset.mp (hS.symm ▸ Finset.mem_singleton_self goal)
+    cases k with
+    | zero =>
+      change ws.toFinset = {goal} at hlive
+      have hgm' : goal ∈ ws := List.mem_toFinset.mp (hlive.symm ▸ Finset.mem_singleton_self goal)
       have hc : ws.contains goal = true := List.contains_iff_mem.mpr hgm'
       rw [hc] at hnohit; exact Bool.noConfusion hnohit
-    | @step k' _ a0 b0 op0 ha0 hb0 hab0 _ _ hop0 hz0 hf0 keepA0 keepB0 tail0 =>
-      rw [← hS] at ha0 hb0 hf0 tail0
+    | succ k' =>
+      obtain ⟨a0, b0, op0, keepA0, keepB0, ha0, hb0, hab0, _, _, hop0, hz0, hf0, tail0⟩ := hlive
       have hrem_pos : rem ≠ 0 := by omega
       rcases hstep with hrem0 | ⟨hn17, hblock⟩
       · exact hrem_pos hrem0
@@ -2870,9 +2907,9 @@ theorem swapLiveBin {phase : Fin 4} {mask top goal fuel : Nat} {S : Finset Nat}
     (hp : mask < 2 ^ (top + 1) ∧ mask.testBit top = true) (hm : (swapWord phase) mask = mask) (ht : (swapIndex phase) top = top)
     (g : (swapWord phase) goal = goal)
     (h : LiveBin mask goal fuel S) : LiveBin mask goal fuel (S.image (swapWord phase)) := by
-  induction h with
-  | done => simpa only [Finset.image_singleton, g] using (LiveBin.done (mask := mask) (goal := goal))
-  | @step k T a b op ha hb hab ha0 hb0 hop hz hf keepA keepB tail ih =>
+  refine LiveBin.induction (motive := fun n T => LiveBin mask goal n (T.image (swapWord phase))) h ?_ ?_
+  · simpa only [Finset.image_singleton, g] using (LiveBin.done (mask := mask) (goal := goal))
+  · intro k T a b op ha hb hab ha0 hb0 hop hz hf keepA keepB tail ih
     refine LiveBin.step (a := (swapWord phase) a) (b := (swapWord phase) b) (op := op)
       (Finset.mem_image_of_mem _ ha) (Finset.mem_image_of_mem _ hb)
       ((swapWord_injective phase).ne hab) ?_ ?_ hop ?_ ?_ keepA keepB ?_
