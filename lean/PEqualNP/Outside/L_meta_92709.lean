@@ -14,14 +14,44 @@ def Al (R : ℕ → ℕ) (d : Bool) (a b : ℕ) : Prop := (R a &&& R b) ≤ (bif
 lemma Al.symm {d : Bool} {a b : ℕ} (h : Al R d a b) : Al R d b a := by unfold Al at *; rwa [Nat.and_comm]
 def Z0 : ℕ → ℕ := fun _ => 0
 lemma al0 (d : Bool) (a b : ℕ) : Al Z0 d a b := by simp [Al, Z0]
-inductive Sol (R : ℕ → ℕ) (m T : ℕ) : ℕ → Set ℕ → Prop
-  | done {q : ℕ} {S : Set ℕ} : T ∈ S → Sol R m T q S
-  | un {q : ℕ} {S : Set ℕ} {a : ℕ} : a ∈ S → Sol R m T q (insert (a ^^^ m) S) → Sol R m T (q + 1) S
-  | bi {q : ℕ} {S : Set ℕ} {d : Bool} {a b : ℕ} : a ∈ S → b ∈ S → Al R d a b →
-      Sol R m T q (insert (op d a b) S) → Sol R m T (q + 1) S
+def Sol (R : ℕ → ℕ) (m T : ℕ) : ℕ → Set ℕ → Prop
+  | 0, S => T ∈ S
+  | q + 1, S => T ∈ S ∨
+      (∃ a, a ∈ S ∧ Sol R m T q (insert (a ^^^ m) S)) ∨
+      (∃ d a b, a ∈ S ∧ b ∈ S ∧ Al R d a b ∧ Sol R m T q (insert (op d a b) S))
+
+lemma Sol.done {q m T : ℕ} {S : Set ℕ} (h : T ∈ S) : Sol R m T q S := by
+  cases q with
+  | zero => exact h
+  | succ q => exact Or.inl h
+
+lemma Sol.un {q m T : ℕ} {S : Set ℕ} {a : ℕ} (ha : a ∈ S)
+    (next : Sol R m T q (insert (a ^^^ m) S)) : Sol R m T (q + 1) S :=
+  Or.inr (Or.inl ⟨a, ha, next⟩)
+
+lemma Sol.bi {q m T : ℕ} {S : Set ℕ} {d : Bool} {a b : ℕ}
+    (ha : a ∈ S) (hb : b ∈ S) (legal : Al R d a b)
+    (next : Sol R m T q (insert (op d a b) S)) : Sol R m T (q + 1) S :=
+  Or.inr (Or.inr ⟨d, a, b, ha, hb, legal, next⟩)
+
+lemma Sol.recurse {m T : ℕ} {motive : ∀ q S, Sol R m T q S → Prop}
+    (done : ∀ {q S} (hit : T ∈ S), motive q S (Sol.done hit))
+    (un : ∀ {q S a} (ha : a ∈ S) (next : Sol R m T q (insert (a ^^^ m) S)),
+      motive q (insert (a ^^^ m) S) next → motive (q + 1) S (Sol.un ha next))
+    (bi : ∀ {q S d a b} (ha : a ∈ S) (hb : b ∈ S) (legal : Al R d a b)
+      (next : Sol R m T q (insert (op d a b) S)),
+      motive q (insert (op d a b) S) next → motive (q + 1) S (Sol.bi ha hb legal next))
+    {q : ℕ} {S : Set ℕ} (h : Sol R m T q S) : motive q S h := by
+  induction q generalizing S with
+  | zero => exact done h
+  | succ q ih =>
+    rcases h with hit | ⟨a, ha, next⟩ | ⟨d, a, b, ha, hb, legal, next⟩
+    · exact done hit
+    · exact un ha next (ih next)
+    · exact bi ha hb legal next (ih next)
 lemma Sol.mono {m T q : ℕ} {S : Set ℕ} (h : Sol R m T q S) :
     ∀ {q' : ℕ} {S' : Set ℕ}, q ≤ q' → S ⊆ S' → Sol R m T q' S' := by
-  induction h with
+  induction h using Sol.recurse with
   | done h => intro q' S' _ hs; exact .done (hs h)
   | un h _ ih =>
     intro q' S' hq hs
@@ -32,19 +62,59 @@ lemma Sol.mono {m T q : ℕ} {S : Set ℕ} (h : Sol R m T q S) :
     obtain ⟨r, rfl⟩ : ∃ r, q' = r + 1 := ⟨q' - 1, by omega⟩
     exact .bi (hs h1) (hs h2) ha (ih (by omega) (Set.insert_subset_insert hs))
 lemma Sol.rel {R' : ℕ → ℕ} {m T q : ℕ} {S : Set ℕ} (h : Sol R m T q S) (hR : ∀ d a b, Al R d a b → Al R' d a b) : Sol R' m T q S := by
-  induction h with
+  induction h using Sol.recurse with
   | done h => exact .done h
   | un h _ ih => exact .un h ih
   | bi h1 h2 ha _ ih => exact .bi h1 h2 (hR _ _ _ ha) ih
 lemma Sol.to0 {m T q : ℕ} {S : Set ℕ} (h : Sol R m T q S) : Sol Z0 m T q S := h.rel fun d a b _ => al0 d a b
-inductive Live (R : ℕ → ℕ) (m T : ℕ) : ℕ → ℕ → Finset ℕ → Prop
-  | stop : Live R m T 0 0 {T}
-  | un {k t : ℕ} {a : ℕ} {U : Finset ℕ} : Live R m T k t (insert (a ^^^ m) U) →
-      Live R m T (k + 1) (t + 1) (insert a U)
-  | bi {k t : ℕ} {d : Bool} {a b : ℕ} {U : Finset ℕ} : a ≠ b → Al R d a b → Live R m T k t (insert (op d a b) U) →
-      Live R m T (k + 1) t (insert a (insert b U))
+def Live (R : ℕ → ℕ) (m T : ℕ) : ℕ → ℕ → Finset ℕ → Prop
+  | 0, t, S => t = 0 ∧ S = {T}
+  | k + 1, t, S =>
+      (∃ t' a U, t = t' + 1 ∧ S = insert a U ∧ Live R m T k t' (insert (a ^^^ m) U)) ∨
+      (∃ d a b U, S = insert a (insert b U) ∧ a ≠ b ∧ Al R d a b ∧
+        Live R m T k t (insert (op d a b) U))
+
+lemma Live.stop {m T : ℕ} : Live R m T 0 0 {T} := ⟨rfl, rfl⟩
+
+lemma Live.un {m T k t a : ℕ} {U : Finset ℕ} (next : Live R m T k t (insert (a ^^^ m) U)) :
+    Live R m T (k + 1) (t + 1) (insert a U) :=
+  Or.inl ⟨t, a, U, rfl, rfl, next⟩
+
+lemma Live.bi {m T k t : ℕ} {d : Bool} {a b : ℕ} {U : Finset ℕ} (distinct : a ≠ b)
+    (legal : Al R d a b) (next : Live R m T k t (insert (op d a b) U)) :
+    Live R m T (k + 1) t (insert a (insert b U)) :=
+  Or.inr ⟨d, a, b, U, rfl, distinct, legal, next⟩
+
+lemma Live.recurse {m T : ℕ} {motive : ∀ k t S, Live R m T k t S → Prop}
+    (stop : motive 0 0 {T} Live.stop)
+    (un : ∀ {k t a U} (next : Live R m T k t (insert (a ^^^ m) U)),
+      motive k t (insert (a ^^^ m) U) next → motive (k + 1) (t + 1) (insert a U) (Live.un next))
+    (bi : ∀ {k t d a b U} (distinct : a ≠ b) (legal : Al R d a b)
+      (next : Live R m T k t (insert (op d a b) U)),
+      motive k t (insert (op d a b) U) next →
+        motive (k + 1) t (insert a (insert b U)) (Live.bi distinct legal next))
+    {k t : ℕ} {S : Finset ℕ} (h : Live R m T k t S) : motive k t S h := by
+  induction k generalizing t S with
+  | zero =>
+    obtain ⟨rfl, rfl⟩ := h
+    exact stop
+  | succ k ih =>
+    rcases h with ⟨t', a, U, rfl, rfl, next⟩ | ⟨d, a, b, U, rfl, distinct, legal, next⟩
+    · exact un next (ih next)
+    · exact bi distinct legal next (ih next)
+
+lemma Live.eliminate {m T : ℕ} {motive : ∀ k t S, Live R m T k t S → Prop}
+    (stop : motive 0 0 {T} Live.stop)
+    (un : ∀ {k t a U} (next : Live R m T k t (insert (a ^^^ m) U)),
+      motive (k + 1) (t + 1) (insert a U) (Live.un next))
+    (bi : ∀ {k t d a b U} (distinct : a ≠ b) (legal : Al R d a b)
+      (next : Live R m T k t (insert (op d a b) U)),
+      motive (k + 1) t (insert a (insert b U)) (Live.bi distinct legal next))
+    {k t : ℕ} {S : Finset ℕ} (h : Live R m T k t S) : motive k t S h :=
+  Live.recurse (motive := motive) stop (fun next _ => un next)
+    (fun distinct legal next _ => bi distinct legal next) h
 lemma Live.sol {m T k t : ℕ} {S : Finset ℕ} (h : Live R m T k t S) : Sol Z0 m T k (S : Set ℕ) := by
-  induction h with
+  induction h using Live.recurse with
   | stop => exact .done (by simp)
   | @un k t a U _ ih =>
     refine .un (a := a) (by simp) (ih.mono le_rfl ?_)
@@ -54,7 +124,7 @@ lemma Live.sol {m T k t : ℕ} {S : Finset ℕ} (h : Live R m T k t S) : Sol Z0 
     intro x hx; simp at hx ⊢; tauto
 lemma Sol.live {m T q : ℕ} {S : Set ℕ} (h : Sol R m T q S) :
     ∃ k ≤ q, ∃ t, ∃ S0 : Finset ℕ, (S0 : Set ℕ) ⊆ S ∧ Live R m T k t S0 := by
-  induction h with
+  induction h using Sol.recurse with
   | @done q S h => exact ⟨0, by omega, 0, {T}, by simpa using h, .stop⟩
   | @un q S a ha _ ih =>
     obtain ⟨k, hk, t, S1, hs, hl⟩ := ih
@@ -150,7 +220,7 @@ lemma Bi.fresh {m T a b k t : ℕ} {d : Bool} {S S' : Finset ℕ} (h : Bi R d a 
   · exact Or.inl h'
 lemma Min.size {m T : ℕ} : ∀ {k t : ℕ} {S : Finset ℕ}, Min R m T k t S → S.card + t ≤ k + 1 ∧ t ≤ k := by
   intro k t S ⟨hl, hm⟩
-  induction hl with
+  induction hl using Live.recurse with
   | stop => simp
   | @un k t a U hl ih =>
     have hu : Un m a (insert a U) (insert (a ^^^ m) U) := ⟨U, rfl, rfl⟩
@@ -200,7 +270,7 @@ lemma first_move {m T : ℕ} : ∀ (k t : ℕ) (S : Finset ℕ), Min R m T k t S
   | _ k ih =>
   intro t S hS hc
   obtain ⟨hl, hm⟩ := hS
-  cases hl with
+  induction hl using Live.eliminate with
   | stop => simp at hc
   | @bi k t d a b U hab hal hl => exact Or.inl ⟨k, d, a, b, _, rfl, ⟨hab, U, rfl, rfl, hal⟩, hl⟩
   | @un k t a U hl =>
@@ -366,7 +436,7 @@ lemma Bi.kill {a b q : ℕ} {d : Bool} {S S' : Finset ℕ} (h : Bi R d a b S S')
 lemma Min.const (hT0 : T &&& n ≠ 0) (hT1 : T &&& n ≠ n) {k t : ℕ} {S : Finset ℕ} (h : Min R m T k t S) :
     ∃ q, q + (S.filter (Cst n)).card ≤ k ∧ Sol Z0 n (T &&& n) q (C n (Im n S)) := by
   obtain ⟨hl, hm⟩ := h
-  induction hl with
+  induction hl using Live.recurse with
   | stop =>
     refine ⟨0, ?_, .done (Im_mem (by simp))⟩
     rw [Finset.filter_eq_empty_iff.2]; · simp
@@ -427,7 +497,7 @@ variable {N m T i : ℕ} (m1 : m.testBit i = true) (m2 : m.testBit (N + i) = tru
   (t1 : T.testBit i = true) (t2 : T.testBit (N + i) = false)
 include t1 t2 m1 m2
 lemma Live.cov {k t : ℕ} {S : Finset ℕ} (h : Live R m T k t S) : ∃ w ∈ S, sepb N (pos' t) w i = true := by
-  induction h with
+  induction h using Live.recurse with
   | stop => exact ⟨T, by simp, by simp [sepb, pos', t1, t2]⟩
   | @un k t a U _ ih =>
     obtain ⟨w, hw, hs⟩ := ih
@@ -551,7 +621,7 @@ lemma rect0 {k : ℕ} {S : Finset ℕ} (hl : Live R m T k 0 S) (hm : ∀ q < k, 
     (∀ w ∈ S, w.testBit i1 = w.testBit i2) → (∀ w ∈ S, w.testBit (N + j1) = w.testBit (N + j2)) →
     Uq N false S a i1 → Uq N false S b i2 → Uq N false S a j1 → Uq N false S b j2 → False := by
   generalize ht : 0 = t at hl
-  induction hl with
+  induction hl using Live.recurse with
   | stop => intro a b ha hb hab; simp at ha hb; exact absurd (ha.trans hb.symm) hab
   | un => omega
   | @bi k t d x y U hxy hal hl ih =>
@@ -592,7 +662,7 @@ lemma rect0 {k : ℕ} {S : Finset ℕ} (hl : Live R m T k 0 S) (hm : ∀ q < k, 
 lemma polar {k t : ℕ} {S : Finset ℕ} (hl : Live R m T k t S) (hm : ∀ q < k, ¬ Sol Z0 m T q (C m (S : Set ℕ)))
     (hc : S.card + t = k + 1) {i j : ℕ} (h1 : Lg N m T i) (h2 : Lg N m T j) :
     ∀ {a : ℕ}, a ∈ S → Uq N true S a i → Uq N true S a j → a.testBit i = a.testBit j := by
-  induction hl with
+  induction hl using Live.recurse with
   | stop => intro a ha _ _; simp at ha; subst ha; rw [h1.2.2.1, h2.2.2.1]
   | @un k t x U hl ih =>
     intro a ha u1 u2
@@ -625,7 +695,7 @@ lemma rect1 {k t : ℕ} {S : Finset ℕ} (hl : Live R m T k t S) (hm : ∀ q < k
     ∀ {a b : ℕ}, a ∈ S → b ∈ S → a ≠ b →
     (∀ w ∈ S, w.testBit i1 = w.testBit i2) → (∀ w ∈ S, w.testBit (N + j1) = w.testBit (N + j2)) →
     Uq N true S a i1 → Uq N true S b i2 → Uq N true S a j1 → Uq N true S b j2 → False := by
-  induction hl with
+  induction hl using Live.recurse with
   | stop => intro a b ha hb hab; simp at ha hb; exact absurd (ha.trans hb.symm) hab
   | @un k t x U hl ih =>
     intro a b ha hb hab r1 r2 u1 u2 u3 u4
@@ -814,7 +884,7 @@ lemma ht_un {a c1 c2 : ℕ} {U : Finset ℕ} (hc1 : c1 ∈ insert a U) (hc2 : c2
 lemma chrom {e : Bool} {k t : ℕ} {S : Finset ℕ} (hl : Live R m T k t S) (hm : ∀ q < k, ¬ Sol Z0 m T q (C m (S : Set ℕ)))
     (he : e = true ∨ t = 0) :
     ∃ (x : ℕ) (f : ℕ → ℕ), S.card + t + x = k + 1 ∧ (∀ a ∈ S, f a ≤ x) ∧ ∀ a ∈ S, ∀ b ∈ S, a ≠ b → Ht N m T e S a b → f a ≠ f b := by
-  induction hl with
+  induction hl using Live.recurse with
   | stop =>
     refine ⟨0, fun _ => 0, by simp, by simp, ?_⟩
     intro a ha b hb hab; simp at ha hb; exact absurd (ha.trans hb.symm) hab
@@ -991,20 +1061,22 @@ lemma chrom {e : Bool} {k t : ℕ} {S : Finset ℕ} (hl : Live R m T k t S) (hm 
           · exact hc _ (mem h1) _ (mem h2) (phi_ne hf h1 h2 h12 hab')
               (ht_bi hab he2 hl h1 h2 (fun _ => ha) (fun _ => hb) (fun _ => ha) (fun _ => hb) hh)
 end chrom
-structure W where
-  s : Nat
-  a : Nat
-  b : Nat
-  c : Nat
-  r : Nat
-structure X where
-  w : W
-  s : Nat
-  q : Nat
-  u : Nat
-structure Cm where
-  a : List Nat
-  b : List Nat
+abbrev W := Nat × Nat × Nat × Nat × Nat
+abbrev W.s (w : W) : Nat := w.1
+abbrev W.a (w : W) : Nat := w.2.1
+abbrev W.b (w : W) : Nat := w.2.2.1
+abbrev W.c (w : W) : Nat := w.2.2.2.1
+abbrev W.r (w : W) : Nat := w.2.2.2.2
+
+abbrev X := W × Nat × Nat × Nat
+abbrev X.w (x : X) : W := x.1
+abbrev X.s (x : X) : Nat := x.2.1
+abbrev X.q (x : X) : Nat := x.2.2.1
+abbrev X.u (x : X) : Nat := x.2.2.2
+
+abbrev Cm := List Nat × List Nat
+abbrev Cm.a (c : Cm) : List Nat := c.1
+abbrev Cm.b (c : Cm) : List Nat := c.2
 def NN : Nat := 0x1f0
 def AA : Nat := 0x7ffedbffefffdbffefffdfff56dfff7ffefffab7ffd5afff7ffbffd5fffbfff7ffedbfff6d7fff7fff7ffedafffefffebfffbfffbfff0000000000000000
 def HX : Nat := 0x2a00040008001240009280008000800125000100014000400040000000000000000000
@@ -1067,7 +1139,10 @@ def f1 (h : W → W → Nat → Nat → Nat → Nat → Nat → Bool) (a c : W) 
   (Bool.rec (motive := fun _ => Bool) (false) (h a c da dc s x y) (Nat.beq (Nat.mul da dc) 0))
 def f2 (h : W → W → Nat → Nat → Nat → Nat → Nat → Bool) (a c : W) (da dc s x y : Nat) : Bool := h a c da dc s x y
 def pair (h : W → W → Nat → Nat → Nat → Nat → Nat → Bool) (a c : X) : Bool :=
-  X.rec (motive := fun _ => Bool) (fun a s q u => X.rec (motive := fun _ => Bool) (fun c s' q' u' => (Bool.rec (motive := fun _ => Bool) (h a c (Nat.land u q') (Nat.land u' q) (Nat.lor s s') (Nat.land a.a c.a) (Nat.lor a.b c.b)) (true) (h a c (Nat.xor (Nat.land u s') u) (Nat.xor (Nat.land u' s) u') (Nat.land s s') (Nat.lor a.a c.a) (Nat.land a.b c.b)))) c) a
+  bif h a.w c.w ((a.u &&& c.s) ^^^ a.u) ((c.u &&& a.s) ^^^ c.u) (a.s &&& c.s)
+      (a.w.a ||| c.w.a) (a.w.b &&& c.w.b) then true
+  else h a.w c.w (a.u &&& c.q) (c.u &&& a.q) (a.s ||| c.s)
+      (a.w.a &&& c.w.a) (a.w.b ||| c.w.b)
 def scan (p : X → Bool) (xs : List X) : Bool := (List.rec (motive := fun _ => Bool) (false) (fun c _ jh => (Bool.rec (motive := fun _ => Bool) (jh) (true) (p c))) (xs))
 def pairs (h : X → X → Bool) (xs : List X) : Bool :=
   (List.rec (motive := fun _ => Bool) (false) (fun a r ih => (Bool.rec (motive := fun _ => Bool) (ih) (true) (scan (h a) r))) (xs))
@@ -1283,7 +1358,7 @@ lemma rect_false {d : Bool} {l o : ℕ} {v : List W} : ∀ {m : List ℕ}, v.Pai
     · exact hp.1 w' hw'
     · exact hm w' (by simp [hw']) e he
 lemma Live.pos {m T k t : ℕ} {S : Finset ℕ} (h : Live R m T k t S) : 0 < S.card := by
-  cases h with
+  induction h using Live.eliminate with
   | stop => simp
   | un => exact Finset.card_pos.2 (Finset.insert_nonempty _ _)
   | bi => exact Finset.card_pos.2 (Finset.insert_nonempty _ _)
@@ -1366,12 +1441,18 @@ lemma fl_le (w : W) (j : ℕ) : fl w j ≤ 1 := by unfold fl; cases w.c.testBit 
 def cnt (v : List W) (j : ℕ) : ℕ := (v.map (fun w => fl w j)).sum
 lemma cnt_cons (w : W) (v : List W) (j : ℕ) : cnt (w :: v) j = fl w j + cnt v j := by simp [cnt]
 lemma cnt_perm {v v' : List W} (h : v.Perm v') (j : ℕ) : cnt v j = cnt v' j := (h.map _).sum_eq
-structure WOk (P : List ℕ) (w : W) : Prop where
-  pa : isPk P.length w.a
-  pb : isPk P.length w.b
-  ec : w.c = w.a ||| w.b
-  ca : ∀ j < P.length, w.a.testBit (5 * j) = true → w.s &&& P.getD j 0 = 0
-  cb : ∀ j < P.length, w.b.testBit (5 * j) = true → w.s &&& P.getD j 0 = P.getD j 0
+def WOk (P : List ℕ) (w : W) : Prop :=
+  isPk P.length w.a ∧ isPk P.length w.b ∧ w.c = w.a ||| w.b ∧
+    (∀ j < P.length, w.a.testBit (5 * j) = true → w.s &&& P.getD j 0 = 0) ∧
+    (∀ j < P.length, w.b.testBit (5 * j) = true → w.s &&& P.getD j 0 = P.getD j 0)
+
+lemma WOk.pa {P : List ℕ} {w : W} (h : WOk P w) : isPk P.length w.a := h.1
+lemma WOk.pb {P : List ℕ} {w : W} (h : WOk P w) : isPk P.length w.b := h.2.1
+lemma WOk.ec {P : List ℕ} {w : W} (h : WOk P w) : w.c = w.a ||| w.b := h.2.2.1
+lemma WOk.ca {P : List ℕ} {w : W} (h : WOk P w) :
+    ∀ j < P.length, w.a.testBit (5 * j) = true → w.s &&& P.getD j 0 = 0 := h.2.2.2.1
+lemma WOk.cb {P : List ℕ} {w : W} (h : WOk P w) :
+    ∀ j < P.length, w.b.testBit (5 * j) = true → w.s &&& P.getD j 0 = P.getD j 0 := h.2.2.2.2
 lemma WOk.pc {P : List ℕ} {w : W} (h : WOk P w) : isPk P.length w.c := by rw [h.ec]; exact isPk_or h.pa h.pb
 lemma WOk.cst {P : List ℕ} {w : W} (h : WOk P w) {j : ℕ} (hj : j < P.length) (hf : w.c.testBit (5 * j) = true) :
     Cst (P.getD j 0) w.s := by
@@ -1379,15 +1460,34 @@ lemma WOk.cst {P : List ℕ} {w : W} (h : WOk P w) {j : ℕ} (hj : j < P.length)
   exact hf.elim (fun h1 => Or.inl (h.ca j hj h1)) (fun h1 => Or.inr (h.cb j hj h1))
 def Cl (P : List ℕ) (T k : ℕ) (b : ℕ → ℕ) (S : Finset ℕ) : Prop := ∀ j < P.length, ∀ q, q + b j < k →
   ¬ Sol Z0 (P.getD j 0) (T &&& P.getD j 0) q (C (P.getD j 0) (Im (P.getD j 0) S))
-structure StOk (P : List ℕ) (T l k z : ℕ) (v : List W) (S : Finset ℕ) : Prop where
-  rep : Rep v S
-  wok : ∀ w ∈ v, WOk P w
-  good : ∀ w ∈ v, Good l w.s
-  bud : ∃ b : ℕ → ℕ, (∀ j < P.length, b j ≤ 15) ∧ Cl P T k b S ∧ z = pk P.length (fun j => 16 + b j - cnt v j)
-structure Ctx (P : List ℕ) (l m g T : ℕ) : Prop where
-  lg : ∀ i, l.testBit i = true → Lg NN m T i ∧ AA.testBit i = true
-  hP : ∀ j < P.length, P.getD j 0 &&& m = P.getD j 0 ∧ T &&& P.getD j 0 ≠ 0 ∧ T &&& P.getD j 0 ≠ P.getD j 0
-  hg : g = pk P.length (fun _ => 16)
+def StOk (P : List ℕ) (T l k z : ℕ) (v : List W) (S : Finset ℕ) : Prop :=
+  Rep v S ∧ (∀ w ∈ v, WOk P w) ∧ (∀ w ∈ v, Good l w.s) ∧
+    ∃ b : ℕ → ℕ, (∀ j < P.length, b j ≤ 15) ∧ Cl P T k b S ∧
+      z = pk P.length (fun j => 16 + b j - cnt v j)
+
+lemma StOk.rep {P : List ℕ} {T l k z : ℕ} {v : List W} {S : Finset ℕ}
+    (h : StOk P T l k z v S) : Rep v S := h.1
+lemma StOk.wok {P : List ℕ} {T l k z : ℕ} {v : List W} {S : Finset ℕ}
+    (h : StOk P T l k z v S) : ∀ w ∈ v, WOk P w := h.2.1
+lemma StOk.good {P : List ℕ} {T l k z : ℕ} {v : List W} {S : Finset ℕ}
+    (h : StOk P T l k z v S) : ∀ w ∈ v, Good l w.s := h.2.2.1
+lemma StOk.bud {P : List ℕ} {T l k z : ℕ} {v : List W} {S : Finset ℕ}
+    (h : StOk P T l k z v S) : ∃ b : ℕ → ℕ, (∀ j < P.length, b j ≤ 15) ∧ Cl P T k b S ∧
+        z = pk P.length (fun j => 16 + b j - cnt v j) := h.2.2.2
+
+def Ctx (P : List ℕ) (l m g T : ℕ) : Prop :=
+  (∀ i, l.testBit i = true → Lg NN m T i ∧ AA.testBit i = true) ∧
+    (∀ j < P.length, P.getD j 0 &&& m = P.getD j 0 ∧
+      T &&& P.getD j 0 ≠ 0 ∧ T &&& P.getD j 0 ≠ P.getD j 0) ∧
+    g = pk P.length (fun _ => 16)
+
+lemma Ctx.lg {P : List ℕ} {l m g T : ℕ} (h : Ctx P l m g T) :
+    ∀ i, l.testBit i = true → Lg NN m T i ∧ AA.testBit i = true := h.1
+lemma Ctx.hP {P : List ℕ} {l m g T : ℕ} (h : Ctx P l m g T) :
+    ∀ j < P.length, P.getD j 0 &&& m = P.getD j 0 ∧
+      T &&& P.getD j 0 ≠ 0 ∧ T &&& P.getD j 0 ≠ P.getD j 0 := h.2.1
+lemma Ctx.hg {P : List ℕ} {l m g T : ℕ} (h : Ctx P l m g T) :
+    g = pk P.length (fun _ => 16) := h.2.2
 section sound
 variable {P : List ℕ} {l m g T : ℕ} (X : Ctx P l m g T)
 include X
@@ -1475,21 +1575,43 @@ lemma filter2 {v : List W} {x y : ℕ} : v.filter (fun w => !(Nat.beq w.s x || N
   rw [List.filter_filter]; congr 1; funext w; cases Nat.beq w.s x <;> cases Nat.beq w.s y <;> rfl
 lemma filter1 {v : List W} {x : ℕ} : v.filter (fun w => !(Nat.beq w.s x || Nat.beq w.s x)) = v.filter (fun w => !Nat.beq w.s x) := by
   congr 1; funext w; cases Nat.beq w.s x <;> rfl
-inductive Shape (o a c : W) (v : List W) : Bool → Bool → List W → Prop
-  | ff {r} : (a :: c :: r).Perm (o :: v) → Shape o a c v false false r
-  | tf {r} : (c :: r).Perm (o :: v) → Shape o a c v true false r
-  | ft {r} : (a :: r).Perm (o :: v) → Shape o a c v false true r
-  | tt {r} : r.Perm (o :: v) → Shape o a c v true true r
+def Shape (o a c : W) (v : List W) : Bool → Bool → List W → Prop
+  | false, false, r => (a :: c :: r).Perm (o :: v)
+  | true, false, r => (c :: r).Perm (o :: v)
+  | false, true, r => (a :: r).Perm (o :: v)
+  | true, true, r => r.Perm (o :: v)
+
+lemma Shape.ff {o a c : W} {v r : List W} (h : (a :: c :: r).Perm (o :: v)) :
+    Shape o a c v false false r := h
+lemma Shape.tf {o a c : W} {v r : List W} (h : (c :: r).Perm (o :: v)) :
+    Shape o a c v true false r := h
+lemma Shape.ft {o a c : W} {v r : List W} (h : (a :: r).Perm (o :: v)) :
+    Shape o a c v false true r := h
+lemma Shape.tt {o a c : W} {v r : List W} (h : r.Perm (o :: v)) :
+    Shape o a c v true true r := h
+
+lemma Shape.eliminate {o a c : W} {v : List W}
+    {motive : ∀ ka kc r, Shape o a c v ka kc r → Prop}
+    (ff : ∀ {r} (h : (a :: c :: r).Perm (o :: v)), motive false false r (Shape.ff h))
+    (tf : ∀ {r} (h : (c :: r).Perm (o :: v)), motive true false r (Shape.tf h))
+    (ft : ∀ {r} (h : (a :: r).Perm (o :: v)), motive false true r (Shape.ft h))
+    (tt : ∀ {r} (h : r.Perm (o :: v)), motive true true r (Shape.tt h))
+    {ka kc : Bool} {r : List W} (h : Shape o a c v ka kc r) : motive ka kc r h := by
+  cases ka <;> cases kc
+  · exact ff h
+  · exact ft h
+  · exact tf h
+  · exact tt h
 lemma Shape.cnt {o a c : W} {v r : List W} {ka kc : Bool} (h : Shape o a c v ka kc r) (j : ℕ) :
     cnt r j + (bif ka then 0 else fl a j) + (bif kc then 0 else fl c j) = fl o j + cnt v j := by
-  cases h with
+  induction h using Shape.eliminate with
   | ff h => have := cnt_perm h j; simp only [cnt_cons] at this; simp; omega
   | tf h => have := cnt_perm h j; simp only [cnt_cons] at this; simp; omega
   | ft h => have := cnt_perm h j; simp only [cnt_cons] at this; simp; omega
   | tt h => have := cnt_perm h j; simp only [cnt_cons] at this; simp; omega
 lemma Shape.mem {o a c : W} {v r : List W} {ka kc : Bool} (h : Shape o a c v ka kc r) {w : W} (hw : w ∈ r) : w = o ∨ w ∈ v := by
   have : w ∈ o :: v := by
-    cases h with
+    induction h using Shape.eliminate with
     | ff h => exact h.subset (by simp [hw])
     | tf h => exact h.subset (by simp [hw])
     | ft h => exact h.subset (by simp [hw])
@@ -1497,7 +1619,7 @@ lemma Shape.mem {o a c : W} {v r : List W} {ka kc : Bool} (h : Shape o a c v ka 
   simpa using this
 lemma Shape.len {o a c : W} {v r : List W} {ka kc : Bool} (h : Shape o a c v ka kc r) :
     r.length + (bif ka then 0 else 1) + (bif kc then 0 else 1) = v.length + 1 := by
-  cases h with
+  induction h using Shape.eliminate with
   | ff h => have := h.length_eq; simp at this ⊢; omega
   | tf h => have := h.length_eq; simp at this ⊢; omega
   | ft h => have := h.length_eq; simp at this ⊢; omega
@@ -1515,7 +1637,7 @@ lemma Shape.rep {o a c : W} {v r : List W} {ka kc : Bool} (h : Shape o a c v ka 
   have hcS := (hvS c.s).1 (List.mem_map_of_mem hc)
   have hao : a.s ≠ o.s := fun e => ho (e ▸ haS)
   have hco : c.s ≠ o.s := fun e => ho (e ▸ hcS)
-  cases h with
+  induction h using Shape.eliminate with
   | ff h =>
     have hn := (h.map W.s).nodup_iff.2 hov
     simp only [List.map_cons, List.nodup_cons, List.mem_cons, not_or] at hn
@@ -1834,7 +1956,7 @@ lemma kids_false {ch : ((List W → Bool) → Bool) → ℕ → Bool} {e n z x y
     change _ → ch mk (Nat.sub (Nat.sub z x) y) = false
     cases ch mk (Nat.sub (Nat.sub z x) y) <;> simp
 lemma Live.rel {R' : ℕ → ℕ} {m T k t : ℕ} {S : Finset ℕ} (h : Live R m T k t S) (hR : ∀ d a b, Al R d a b → Al R' d a b) : Live R' m T k t S := by
-  induction h with
+  induction h using Live.recurse with
   | stop => exact .stop
   | un _ ih => exact .un ih
   | bi hab hal _ ih => exact .bi hab (hR _ _ _ hal) ih
@@ -2825,7 +2947,7 @@ lemma pair_midO {thr n e : ℕ} {f : ℕ → List W → Bool} {m g n' z : ℕ} {
 lemma frontR {R0 R1 : ℕ → ℕ} {m T : ℕ} (hR1 : ∀ d a b, (R1 a = 0 ∨ R1 b = 0) → Al R1 d a b) {k t : ℕ} {S : Finset ℕ}
     (hl : Live R0 m T k t S) (hm : ∀ q < k, ¬ Sol Z0 m T q (C m ({x | R1 x ≠ 0} ∪ (S : Set ℕ)))) :
     Live R1 m T k t S ∨ ∃ k0 d a b S1, k = k0 + 1 ∧ R1 a ≠ 0 ∧ R1 b ≠ 0 ∧ Bi R0 d a b S S1 ∧ Live R0 m T k0 t S1 := by
-  induction hl with
+  induction hl using Live.recurse with
   | stop => exact Or.inl .stop
   | @un k t a U hl ih =>
     set Q : Set ℕ := {x | R1 x ≠ 0} with hQ
@@ -2924,23 +3046,69 @@ lemma frontR {R0 R1 : ℕ → ℕ} {m T : ℕ} (hR1 : ∀ d a b, (R1 a = 0 ∨ R
         have : insert (op d0 a b) (insert (op d x y) (V.erase o)) = insert (op d x y) V := by
           rw [Finset.insert_comm, ← ho, Finset.insert_erase hmV]
         rw [this]; exact hl1
-inductive LiveGt (R : ℕ → ℕ) (thr m T : ℕ) : ℕ → ℕ → Finset ℕ → Prop
-  | stop : LiveGt R thr m T 0 0 {T}
-  | un {k t a : ℕ} {U : Finset ℕ} : LiveGt R thr m T k t (insert (a ^^^ m) U) → LiveGt R thr m T (k + 1) (t + 1) (insert a U)
-  | bi {k t : ℕ} {d : Bool} {a b : ℕ} {U : Finset ℕ} : a ≠ b → ((R a = 0 ∨ R b = 0) ∨ thr < op d a b) →
-      LiveGt R thr m T k t (insert (op d a b) U) → LiveGt R thr m T (k + 1) t (insert a (insert b U))
+def LiveGt (R : ℕ → ℕ) (thr m T : ℕ) : ℕ → ℕ → Finset ℕ → Prop
+  | 0, t, S => t = 0 ∧ S = {T}
+  | k + 1, t, S =>
+      (∃ (t' a : ℕ) (U : Finset ℕ), t = t' + 1 ∧ S = insert a U ∧
+        LiveGt R thr m T k t' (insert (a ^^^ m) U)) ∨
+      (∃ (d : Bool) (a b : ℕ) (U : Finset ℕ), S = insert a (insert b U) ∧ a ≠ b ∧
+        ((R a = 0 ∨ R b = 0) ∨ thr < op d a b) ∧
+        LiveGt R thr m T k t (insert (op d a b) U))
+
+namespace LiveGt
+
+lemma stop {R : ℕ → ℕ} {thr m T : ℕ} : LiveGt R thr m T 0 0 {T} :=
+  ⟨rfl, rfl⟩
+
+lemma un {R : ℕ → ℕ} {thr m T k t a : ℕ} {U : Finset ℕ}
+    (next : LiveGt R thr m T k t (insert (a ^^^ m) U)) :
+    LiveGt R thr m T (k + 1) (t + 1) (insert a U) :=
+  Or.inl ⟨t, a, U, rfl, rfl, next⟩
+
+lemma bi {R : ℕ → ℕ} {thr m T k t : ℕ} {d : Bool} {a b : ℕ} {U : Finset ℕ}
+    (distinct : a ≠ b) (allowed : (R a = 0 ∨ R b = 0) ∨ thr < op d a b)
+    (next : LiveGt R thr m T k t (insert (op d a b) U)) :
+    LiveGt R thr m T (k + 1) t (insert a (insert b U)) :=
+  Or.inr ⟨d, a, b, U, rfl, distinct, allowed, next⟩
+
+lemma elimTrace {R : ℕ → ℕ} {thr m T : ℕ}
+    {motive : ∀ (k t : ℕ) (S : Finset ℕ), LiveGt R thr m T k t S → Prop}
+    (stop : motive 0 0 {T} LiveGt.stop)
+    (un : ∀ {k t a : ℕ} {U : Finset ℕ} (next : LiveGt R thr m T k t (insert (a ^^^ m) U)),
+      motive k t (insert (a ^^^ m) U) next →
+      motive (k + 1) (t + 1) (insert a U) (LiveGt.un next))
+    (bi : ∀ {k t : ℕ} {d : Bool} {a b : ℕ} {U : Finset ℕ},
+      ∀ (distinct : a ≠ b) (allowed : (R a = 0 ∨ R b = 0) ∨ thr < op d a b)
+        (next : LiveGt R thr m T k t (insert (op d a b) U)),
+      motive k t (insert (op d a b) U) next →
+      motive (k + 1) t (insert a (insert b U)) (LiveGt.bi distinct allowed next))
+    {k t : ℕ} {S : Finset ℕ} (h : LiveGt R thr m T k t S) : motive k t S h := by
+  induction k generalizing t S with
+  | zero =>
+    have layer := h
+    rw [LiveGt] at layer
+    obtain ⟨rfl, rfl⟩ := layer
+    exact stop
+  | succ k ih =>
+    have layer := h
+    rw [LiveGt] at layer
+    rcases layer with ⟨t', a, U, rfl, rfl, tail⟩ | ⟨d, a, b, U, rfl, diff, allowed, tail⟩
+    · exact un tail (ih tail)
+    · exact bi diff allowed tail (ih tail)
+
+end LiveGt
 lemma LiveGt.toZ0 {R : ℕ → ℕ} {thr m T k t : ℕ} {S : Finset ℕ} (h : LiveGt R thr m T k t S) : Live Z0 m T k t S := by
-  induction h with
+  induction h using LiveGt.elimTrace with
   | stop => exact .stop
   | un _ ih => exact .un ih
   | bi hab _ _ ih => exact .bi hab (al0 _ _ _) ih
 lemma LiveGt.mono {R : ℕ → ℕ} {t1 t2 m T k t : ℕ} {S : Finset ℕ} (h : LiveGt R t2 m T k t S) (hle : t1 ≤ t2) : LiveGt R t1 m T k t S := by
-  induction h with
+  induction h using LiveGt.elimTrace with
   | stop => exact .stop
   | un _ ih => exact .un ih
   | @bi _ _ d _ _ _ hab hg _ ih => exact .bi (d := d) hab (hg.imp id fun hh => by omega) ih
 lemma Live.toGt {R : ℕ → ℕ} (hR : RR R) {thr m T k t : ℕ} {S : Finset ℕ} (h : Live R m T k t S) : LiveGt R thr m T k t S := by
-  induction h with
+  induction h using Live.recurse with
   | stop => exact .stop
   | un _ ih => exact .un ih
   | @bi k t d a b U hab hal _ ih =>
@@ -2948,7 +3116,7 @@ lemma Live.toGt {R : ℕ → ℕ} (hR : RR R) {thr m T k t : ℕ} {S : Finset �
     by_contra hc; push Not at hc; exact hR d a b hc.1 hc.2 hal
 lemma Live.toGt0 {R : ℕ → ℕ} {m T k t : ℕ} {S : Finset ℕ} (hl : Live Z0 m T k t S)
     (hm : ∀ q < k, ¬ Sol Z0 m T q (C m S)) : LiveGt R 0 m T k t S := by
-  induction hl with
+  induction hl using Live.recurse with
   | stop => exact .stop
   | @un k t a U hl ih =>
     have hu : Un m a (insert a U) (insert (a ^^^ m) U) := ⟨U, rfl, rfl⟩
@@ -2962,7 +3130,7 @@ lemma frontGt {R : ℕ → ℕ} (hR : RR R) (hR2 : ∀ d a b, (R a = 0 ∨ R b =
     (hm : ∀ q < k, ¬ Sol Z0 m T q (C m ({x | R x ≠ 0} ∪ (S : Set ℕ)))) :
     Live R m T k t S ∨ ∃ k0 d a b S1, k = k0 + 1 ∧ R a ≠ 0 ∧ R b ≠ 0 ∧ thr < op d a b ∧
       Bi Z0 d a b S S1 ∧ LiveGt R (op d a b) m T k0 t S1 := by
-  induction hl with
+  induction hl using LiveGt.elimTrace with
   | stop => exact Or.inl .stop
   | @un k t a U hl ih =>
     set Q : Set ℕ := {x | R x ≠ 0} with hQ
@@ -3299,8 +3467,10 @@ lemma mv_sound {R : ℕ → ℕ} (hR : RR R) {F : ℕ → ℕ → ℕ → List W
           · exact Or.inr (Or.inl hsub)
         · exact Or.inr (Or.inr hx)
       rcases frontR hR1_2 hl1 hmW1 with hl1' | ⟨k1, d', x, y, S1', hk1, hx, hy', ⟨hxy, V, e1, rfl, hal'⟩, hl'⟩
-      · cases hl1' with
-        | @bi _ _ d1 u1 u2 U1 hu12 hal1 hl2' =>
+      · rcases hl1' with ⟨t', _, _, impossible, _, _⟩ |
+          ⟨d1, u1, u2, U1, rfl, hu12, hal1, hl2'⟩
+        · omega
+        ·
           have hfa : a ^^^ m ∉ S := fun h => hu.fresh hl1 hm.2 (sub_C _ _ (by simpa using h))
           have hor : u1 ∉ S ∨ u2 ∉ S := by
             by_contra hc; push Not at hc
@@ -4320,14 +4490,53 @@ lemma face3part1Test : face3part1.all (fun e => okE [] (pr cut2 e.1) e) = true :
 lemma face3part1Bound : ∀ e ∈ face3part1, Imp [] e.1 e.2 := okAll face3part1Test bounds2
 def cut3 := (face3part0 ++ (face3part1)) ++ cut2
 lemma bounds3 : ∀ e ∈ cut3, Imp [] e.1 e.2 := apI (apI face3part0Bound (face3part1Bound)) bounds2
-inductive Steps (m T : ℕ) : ℕ → ℕ → Set ℕ → Prop
-  | done {S} : T ∈ S → Steps m T 0 0 S
-  | un {q u S a} : a ∈ S → Steps m T q u (insert (a ^^^ m) S) → Steps m T (q+1) (u+1) S
-  | bi {q u S d a b} : a ∈ S → b ∈ S → Steps m T q u (insert (op d a b) S) → Steps m T (q+1) u S
+def Steps (m T : ℕ) : ℕ → ℕ → Set ℕ → Prop
+  | 0, u, S => u = 0 ∧ T ∈ S
+  | q + 1, u, S =>
+      (∃ u' a, u = u' + 1 ∧ a ∈ S ∧ Steps m T q u' (insert (a ^^^ m) S)) ∨
+      (∃ (d : Bool) (a b : ℕ), a ∈ S ∧ b ∈ S ∧ Steps m T q u (insert (op d a b) S))
 
+namespace Steps
+
+lemma done {m T : ℕ} {S : Set ℕ} (present : T ∈ S) : Steps m T 0 0 S :=
+  ⟨rfl, present⟩
+
+lemma un {m T q u a : ℕ} {S : Set ℕ} (present : a ∈ S)
+    (next : Steps m T q u (insert (a ^^^ m) S)) : Steps m T (q + 1) (u + 1) S :=
+  Or.inl ⟨u, a, rfl, present, next⟩
+
+lemma bi {m T q u a b : ℕ} {d : Bool} {S : Set ℕ} (left : a ∈ S) (right : b ∈ S)
+    (next : Steps m T q u (insert (op d a b) S)) : Steps m T (q + 1) u S :=
+  Or.inr ⟨d, a, b, left, right, next⟩
+
+lemma elimTrace {m T : ℕ}
+    {motive : ∀ (q u : ℕ) (S : Set ℕ), Steps m T q u S → Prop}
+    (done : ∀ {S} (present : T ∈ S), motive 0 0 S (Steps.done present))
+    (un : ∀ {q u : ℕ} {S : Set ℕ} {a : ℕ} (present : a ∈ S)
+        (next : Steps m T q u (insert (a ^^^ m) S)),
+      motive q u (insert (a ^^^ m) S) next →
+      motive (q + 1) (u + 1) S (Steps.un present next))
+    (bi : ∀ {q u : ℕ} {S : Set ℕ} {d : Bool} {a b : ℕ} (left : a ∈ S) (right : b ∈ S)
+        (next : Steps m T q u (insert (op d a b) S)),
+      motive q u (insert (op d a b) S) next → motive (q + 1) u S (Steps.bi left right next))
+    {q u : ℕ} {S : Set ℕ} (h : Steps m T q u S) : motive q u S h := by
+  induction q generalizing u S with
+  | zero =>
+    have layer := h
+    rw [Steps] at layer
+    obtain ⟨rfl, present⟩ := layer
+    exact done present
+  | succ q ih =>
+    have layer := h
+    rw [Steps] at layer
+    rcases layer with ⟨u', a, rfl, present, tail⟩ | ⟨d, a, b, left, right, tail⟩
+    · exact un present tail (ih tail)
+    · exact bi left right tail (ih tail)
+
+end Steps
 lemma Steps.widen {m T q u S} (h : Steps m T q u S) :
     ∀ {S'}, S ⊆ S' → Steps m T q u S' := by
-  induction h with
+  induction h using Steps.elimTrace with
   | done h => intro _ hs; exact .done (hs h)
   | un ha _ ih => intro _ hs; exact .un (hs ha) (ih (Set.insert_subset_insert hs))
   | bi ha hb _ ih => intro _ hs; exact .bi (hs ha) (hs hb) (ih (Set.insert_subset_insert hs))
@@ -4335,7 +4544,7 @@ lemma Steps.widen {m T q u S} (h : Steps m T q u S) :
 lemma Steps.liveCount {m T q u S} (h : Steps m T q u S) :
     ∃ k t, ∃ S0 : Finset ℕ, k ≤ q ∧ t ≤ u ∧ u + k ≤ q + t ∧
       (S0 : Set ℕ) ⊆ S ∧ Live Z0 m T k t S0 := by
-  induction h with
+  induction h using Steps.elimTrace with
   | @done S h => exact ⟨0, 0, {T}, le_rfl, le_rfl, le_rfl, by simpa using h, .stop⟩
   | @un q u S a ha _ ih =>
     obtain ⟨k,t,S1,hk,ht,hc,hs,hl⟩ := ih
@@ -4387,7 +4596,7 @@ lemma Bi.stepKill {a b q u : ℕ} {d : Bool} {S S' : Finset ℕ} (h : Bi R d a b
 lemma Min.projectCount (hT0 : T &&& n ≠ 0) (hT1 : T &&& n ≠ n) {k t : ℕ} {S : Finset ℕ} (h : Min R m T k t S) :
     ∃ q u, u ≤ t ∧ q + (S.filter (Cst n)).card + t ≤ k + u ∧ Steps n (T &&& n) q u (C n (Im n S)) := by
   obtain ⟨hl, hm⟩ := h
-  induction hl with
+  induction hl using Live.recurse with
   | stop =>
     refine ⟨0, 0, le_rfl, ?_, .done (Im_mem (by simp))⟩
     rw [Finset.filter_eq_empty_iff.2]; · simp
@@ -4485,11 +4694,26 @@ end core
 def Cl (P : List ℕ) (T k t : ℕ) (b : ℕ → ℕ) (S : Finset ℕ) : Prop :=
   ∀ j < P.length, ∀ q u, u ≤ t → q + b j + t < k + u →
     ¬ Steps (P.getD j 0) (T &&& P.getD j 0) q u (C (P.getD j 0) (Im (P.getD j 0) S))
-structure StOk (P : List ℕ) (T l k t z : ℕ) (v : List W) (S : Finset ℕ) : Prop where
-  rep : Rep v S
-  wok : ∀ w ∈ v, WOk P w
-  good : ∀ w ∈ v, Good l w.s
-  bud : ∃ b : ℕ → ℕ, (∀ j < P.length, b j ≤ 15) ∧ Cl P T k t b S ∧ z = pk P.length (fun j => 16 + b j - cnt v j)
+abbrev StOk (P : List ℕ) (T l k t z : ℕ) (v : List W) (S : Finset ℕ) : Prop :=
+  Rep v S ∧ (∀ w ∈ v, WOk P w) ∧ (∀ w ∈ v, Good l w.s) ∧
+    ∃ b : ℕ → ℕ, (∀ j < P.length, b j ≤ 15) ∧ Cl P T k t b S ∧
+      z = pk P.length (fun j => 16 + b j - cnt v j)
+
+namespace StOk
+
+variable {P : List ℕ} {T l k t z : ℕ} {v : List W} {S : Finset ℕ}
+
+lemma rep (h : StOk P T l k t z v S) : Rep v S := h.1
+
+lemma wok (h : StOk P T l k t z v S) : ∀ w ∈ v, WOk P w := h.2.1
+
+lemma good (h : StOk P T l k t z v S) : ∀ w ∈ v, Good l w.s := h.2.2.1
+
+lemma bud (h : StOk P T l k t z v S) :
+    ∃ b : ℕ → ℕ, (∀ j < P.length, b j ≤ 15) ∧ Cl P T k t b S ∧
+      z = pk P.length (fun j => 16 + b j - cnt v j) := h.2.2.2
+
+end StOk
 section sound
 variable {P : List ℕ} {l m g T : ℕ} (X : Ctx P l m g T)
 include X
@@ -5345,8 +5569,10 @@ lemma mv_sound {R : ℕ → ℕ} (hR : RR R) {F : ℕ → ℕ → ℕ → List W
           · exact Or.inr (Or.inl hsub)
         · exact Or.inr (Or.inr hx)
       rcases frontR hR1_2 hl1 hmW1 with hl1' | ⟨k1, d', x, y, S1', hk1, hx, hy', ⟨hxy, V, e1, rfl, hal'⟩, hl'⟩
-      · cases hl1' with
-        | @bi _ _ d1 u1 u2 U1 hu12 hal1 hl2' =>
+      · rcases hl1' with ⟨t', _, _, impossible, _, _⟩ |
+          ⟨d1, u1, u2, U1, rfl, hu12, hal1, hl2'⟩
+        · omega
+        ·
           have hfa : a ^^^ m ∉ S := fun h => hu.fresh hl1 hm.2 (sub_C _ _ (by simpa using h))
           have hor : u1 ∉ S ∨ u2 ∉ S := by
             by_contra hc; push Not at hc
@@ -5737,7 +5963,7 @@ lemma rejectMinimum {Q : List (ℕ × ℕ)} {Z L k t : ℕ} {S : Finset ℕ}
 
 end BinarySearch
 lemma Steps.signCount {m T q u S} (h : Steps m T q u S) : u ≤ q := by
-  induction h <;> omega
+  induction h using Steps.elimTrace <;> omega
 
 def gradedRow (t : ℕ) (e : ℕ × ℕ) : ℕ × ℕ := (e.1,e.2+1-t)
 def HasGrade (t : ℕ) (g : ℕ × ℕ) : Prop :=
